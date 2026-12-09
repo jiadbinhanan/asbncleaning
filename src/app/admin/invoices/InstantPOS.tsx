@@ -9,7 +9,7 @@ import {
   Building2, Receipt, Download, Banknote,
   ArrowRight, Tag, Eye, Layers, FileText, Search,
   Home, X, AlertTriangle, Calendar, SlidersHorizontal,
-  Filter, RotateCcw,
+  Filter, RotateCcw, ChevronDown, Check,
 } from "lucide-react";
 import { format, parseISO, startOfMonth, endOfMonth, subMonths } from "date-fns";
 import toast from "react-hot-toast";
@@ -24,8 +24,314 @@ import { TableSkeleton } from "@/components/common/Skeleton";
 // Types
 // ─────────────────────────────────────────────────────────────────────────────
 type Company = { id: number; name: string };
-type Unit = { id: number; unit_number: string; building_name: string | null };
+type Unit = { id: number; company_id: number; unit_number: string; building_name: string | null };
 type InventoryItem = { id: number; item_name: string; current_stock: number; base_price: number };
+
+type ComboboxOption = {
+  id: string;
+  label: string;
+  searchText: string;
+  subLabel?: string;
+  badge?: string;
+  isSelected?: boolean;
+};
+
+const formatUnitLabel = (unit?: Pick<Unit, "unit_number" | "building_name"> | null, fallbackId?: number) => {
+  if (!unit) return fallbackId !== undefined ? `Unit ${fallbackId}` : "";
+  return `Unit ${unit.unit_number}${unit.building_name ? ` – ${unit.building_name}` : ""}`;
+};
+
+/** Searchable dropdown showing all options on open and filtering by space-separated tokens as the user types. */
+function SearchableCombobox({
+  options,
+  value,
+  displayValueOverride,
+  onSelect,
+  onClear,
+  placeholder,
+  icon,
+  emptyMessage = "No results found",
+  disabled = false,
+  dropdownMinWidth,
+  preferredAlign = "left",
+}: {
+  options: ComboboxOption[];
+  value: string;
+  displayValueOverride?: string;
+  onSelect: (id: string) => void;
+  onClear?: () => void;
+  placeholder: string;
+  icon?: React.ReactNode;
+  emptyMessage?: string;
+  disabled?: boolean;
+  dropdownMinWidth?: number;
+  preferredAlign?: "left" | "right";
+}) {
+  const [isOpen, setIsOpen] = useState(false);
+  const [searchTerm, setSearchTerm] = useState("");
+  const [highlightedIndex, setHighlightedIndex] = useState(0);
+  const [dropdownStyle, setDropdownStyle] = useState<React.CSSProperties>({});
+  const wrapperRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const optionRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
+  const computeDropdownStyle = useCallback((): React.CSSProperties => {
+    if (typeof window === "undefined" || !wrapperRef.current) return {};
+    const rect = wrapperRef.current.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const gutter = 16;
+
+    if (vw < 640 || !dropdownMinWidth) {
+      return { left: 0, width: "100%" };
+    }
+
+    const desiredWidth = Math.min(Math.max(rect.width, dropdownMinWidth), vw - gutter * 2);
+
+    if (preferredAlign === "right") {
+      if (rect.right - desiredWidth >= gutter) {
+        return { right: 0, width: desiredWidth };
+      }
+      const leftOffset = Math.max(gutter - rect.left, Math.min(0, vw - gutter - rect.left - desiredWidth));
+      return { left: leftOffset, width: desiredWidth };
+    }
+
+    if (rect.left + desiredWidth <= vw - gutter) {
+      return { left: 0, width: desiredWidth };
+    }
+    const leftOffset = Math.max(gutter - rect.left, vw - gutter - rect.left - desiredWidth);
+    return { left: leftOffset, width: desiredWidth };
+  }, [dropdownMinWidth, preferredAlign]);
+
+  const openDropdown = useCallback(() => {
+    if (disabled) return;
+    setDropdownStyle(computeDropdownStyle());
+    setIsOpen(true);
+    setSearchTerm("");
+    setHighlightedIndex(0);
+  }, [disabled, computeDropdownStyle]);
+
+  const filteredOptions = useMemo(() => {
+    const tokens = searchTerm.toLowerCase().trim().split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) return options;
+    return options.filter((opt) => {
+      const haystack = opt.searchText.toLowerCase();
+      return tokens.every((token) => haystack.includes(token));
+    });
+  }, [options, searchTerm]);
+
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      if (wrapperRef.current && !wrapperRef.current.contains(event.target as Node)) {
+        setIsOpen(false);
+        setSearchTerm("");
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleResize = () => setDropdownStyle(computeDropdownStyle());
+    window.addEventListener("resize", handleResize);
+    return () => window.removeEventListener("resize", handleResize);
+  }, [isOpen, computeDropdownStyle]);
+
+  const activeHighlightIndex = filteredOptions.length > 0
+    ? Math.min(highlightedIndex, filteredOptions.length - 1)
+    : 0;
+
+  useEffect(() => {
+    if (isOpen && optionRefs.current[activeHighlightIndex]) {
+      optionRefs.current[activeHighlightIndex]?.scrollIntoView({ block: "nearest" });
+    }
+  }, [activeHighlightIndex, isOpen]);
+
+  const selectedOption = useMemo(
+    () => options.find((opt) => opt.id === value),
+    [options, value]
+  );
+
+  const closedDisplayValue = displayValueOverride ?? (selectedOption ? selectedOption.label : "");
+  const showClear = Boolean(onClear && closedDisplayValue && !disabled);
+
+  const commitSelection = (opt: ComboboxOption) => {
+    onSelect(opt.id);
+    setIsOpen(false);
+    setSearchTerm("");
+    setHighlightedIndex(0);
+    inputRef.current?.blur();
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (!isOpen) {
+      if (e.key === "ArrowDown" || e.key === "Enter") {
+        openDropdown();
+        e.preventDefault();
+      }
+      return;
+    }
+
+    switch (e.key) {
+      case "ArrowDown":
+        e.preventDefault();
+        setHighlightedIndex((prev) =>
+          filteredOptions.length === 0 ? 0 : Math.min(prev + 1, filteredOptions.length - 1)
+        );
+        break;
+      case "ArrowUp":
+        e.preventDefault();
+        setHighlightedIndex((prev) => Math.max(prev - 1, 0));
+        break;
+      case "Enter":
+        e.preventDefault();
+        if (filteredOptions[activeHighlightIndex]) {
+          commitSelection(filteredOptions[activeHighlightIndex]);
+        }
+        break;
+      case "Escape":
+        e.preventDefault();
+        setIsOpen(false);
+        setSearchTerm("");
+        setHighlightedIndex(0);
+        inputRef.current?.blur();
+        break;
+    }
+  };
+
+  return (
+    <div className="relative w-full" ref={wrapperRef}>
+      <div className="relative">
+        {icon && (
+          <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 dark:text-slate-500 pointer-events-none">
+            {icon}
+          </span>
+        )}
+        <input
+          ref={inputRef}
+          type="text"
+          disabled={disabled}
+          title={closedDisplayValue || undefined}
+          value={isOpen ? searchTerm : closedDisplayValue}
+          placeholder={isOpen && closedDisplayValue ? closedDisplayValue : placeholder}
+          onChange={(e) => {
+            setSearchTerm(e.target.value);
+            setHighlightedIndex(0);
+            if (!isOpen) {
+              setDropdownStyle(computeDropdownStyle());
+              setIsOpen(true);
+            }
+          }}
+          onFocus={openDropdown}
+          onClick={() => {
+            if (!isOpen) openDropdown();
+          }}
+          onKeyDown={handleKeyDown}
+          className={`w-full ${icon ? "pl-9" : "pl-4"} ${showClear ? "pr-16" : "pr-10"} py-3 bg-white dark:bg-[#070b14] border ${isOpen ? "border-indigo-400 ring-2 ring-indigo-500/15" : "border-gray-200 dark:border-slate-700"} rounded-xl outline-none text-sm font-black text-gray-900 dark:text-white shadow-sm transition-all placeholder:text-gray-400 dark:placeholder:text-slate-500 placeholder:font-bold disabled:opacity-50`}
+        />
+        <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
+          {showClear && (
+            <button
+              type="button"
+              tabIndex={-1}
+              title="Clear selection"
+              onClick={(e) => {
+                e.stopPropagation();
+                onClear?.();
+                setSearchTerm("");
+                setHighlightedIndex(0);
+                setIsOpen(false);
+              }}
+              className="p-1.5 rounded-lg text-gray-400 dark:text-slate-500 hover:text-red-500 dark:hover:text-rose-400 hover:bg-gray-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            >
+              <X size={14} />
+            </button>
+          )}
+          <button
+            type="button"
+            tabIndex={-1}
+            disabled={disabled}
+            onClick={() => {
+              if (disabled) return;
+              if (isOpen) {
+                setIsOpen(false);
+                setSearchTerm("");
+                setHighlightedIndex(0);
+              } else {
+                openDropdown();
+                inputRef.current?.focus();
+              }
+            }}
+            className="p-1.5 rounded-lg text-gray-400 dark:text-slate-500 hover:text-gray-700 dark:hover:text-slate-300 transition-colors cursor-pointer disabled:opacity-50"
+          >
+            <ChevronDown size={16} className={`transition-transform duration-150 ${isOpen ? "rotate-180 text-indigo-500" : ""}`} />
+          </button>
+        </div>
+      </div>
+
+      <AnimatePresence>
+        {isOpen && (
+          <motion.div
+            initial={{ opacity: 0, y: -4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -4 }}
+            transition={{ duration: 0.14 }}
+            style={dropdownStyle}
+            className="absolute z-50 mt-1.5 bg-white dark:bg-[#0c1427] border border-gray-200 dark:border-slate-700/80 rounded-xl shadow-2xl dark:shadow-[0_16px_44px_rgba(0,0,0,0.65)] max-h-72 overflow-y-auto py-1"
+          >
+            {filteredOptions.length > 0 ? (
+              filteredOptions.map((opt, index) => {
+                const isHighlighted = index === activeHighlightIndex;
+                return (
+                  <button
+                    key={opt.id}
+                    ref={(el) => { optionRefs.current[index] = el; }}
+                    type="button"
+                    onMouseEnter={() => setHighlightedIndex(index)}
+                    onClick={() => commitSelection(opt)}
+                    className={`w-full text-left px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs transition-colors border-b border-gray-50 dark:border-slate-800/60 last:border-0 cursor-pointer ${
+                      isHighlighted
+                        ? "bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-200"
+                        : "text-gray-800 dark:text-slate-200 hover:bg-gray-50 dark:hover:bg-slate-800/40"
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-baseline gap-1.5 flex-wrap">
+                        <span className="font-black text-[13px] break-words">
+                          {opt.label}
+                        </span>
+                        {opt.subLabel && (
+                          <span className="text-xs font-semibold text-gray-500 dark:text-slate-400 break-words">
+                            · {opt.subLabel}
+                          </span>
+                        )}
+                      </div>
+                      {opt.badge && (
+                        <div className="mt-1 flex items-center gap-1.5 text-[11px] font-bold text-indigo-600 dark:text-indigo-300">
+                          <Building2 size={11} className="shrink-0 opacity-80" />
+                          <span className="break-words">{opt.badge}</span>
+                        </div>
+                      )}
+                    </div>
+                    {opt.isSelected && (
+                      <span className="w-5 h-5 rounded-full bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                        <Check size={11} strokeWidth={3} />
+                      </span>
+                    )}
+                  </button>
+                );
+              })
+            ) : (
+              <div className="px-4 py-5 text-xs font-bold text-gray-400 dark:text-slate-500 text-center">
+                {emptyMessage}
+              </div>
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
 
 type InvoiceItem = {
   id: string;
@@ -136,7 +442,7 @@ export default function InstantPOS({
   // ── Data ───────────────────────────────────────────────────────────────────
   const [inventory, setInventory] = useState<InventoryItem[]>([]);
   const [history, setHistory] = useState<any[]>([]);
-  const [units, setUnits] = useState<Unit[]>([]);
+  const [allUnits, setAllUnits] = useState<Unit[]>([]);
   const [monthlyInvoices, setMonthlyInvoices] = useState<any[]>([]);
   const [profilesMap, setProfilesMap] = useState<Record<string, string>>({});
   const profilesMapRef = useRef<Record<string, string>>({});
@@ -208,12 +514,21 @@ export default function InstantPOS({
   useEffect(() => {
     generateInvoiceNo();
     fetchInventory();
+    fetchAllUnits();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const fetchInventory = async () => {
     const { data } = await supabase.from("equipment_master").select("id, item_name, current_stock, base_price").order("item_name");
     if (data) setInventory(data);
+  };
+
+  const fetchAllUnits = async () => {
+    const { data } = await supabase
+      .from("units")
+      .select("id, company_id, unit_number, building_name")
+      .order("unit_number");
+    if (data) setAllUnits(data);
   };
 
   // Initial fetch: Last 2 Months
@@ -340,28 +655,128 @@ export default function InstantPOS({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab]);
 
-  // ── Fetch units when registered company changes ────────────────────────────
-  useEffect(() => {
-    if (clientType === "registered" && selectedCompanyId) {
-      supabase
-        .from("units")
-        .select("id, unit_number, building_name")
-        .eq("company_id", parseInt(selectedCompanyId))
-        .order("unit_number")
-        .then(({ data }) => {
-          setUnits(data || []);
-          setSelectedUnitIds([]);
-          setItemsByUnit({ 0: [] });
-          setActiveUnitTab(0);
-        });
-    } else {
-      setUnits([]);
-      setSelectedUnitIds([]);
-      setItemsByUnit({ 0: [] });
-      setActiveUnitTab(0);
+  // ── Units & Combobox Options ───────────────────────────────────────────────
+  const companyNameMap = useMemo(() => {
+    const map: Record<number, string> = {};
+    companies.forEach((c) => { map[c.id] = c.name; });
+    return map;
+  }, [companies]);
+
+  const units = useMemo(() => {
+    if (clientType !== "registered" || !selectedCompanyId) return [];
+    const cid = parseInt(selectedCompanyId);
+    return allUnits.filter((u) => u.company_id === cid);
+  }, [allUnits, selectedCompanyId, clientType]);
+
+  const companyOptions: ComboboxOption[] = useMemo(
+    () => companies.map((c) => ({
+      id: c.id.toString(),
+      label: c.name,
+      searchText: c.name,
+      isSelected: selectedCompanyId === c.id.toString(),
+    })),
+    [companies, selectedCompanyId]
+  );
+
+  const unitOptions: ComboboxOption[] = useMemo(() => {
+    const pool = selectedCompanyId
+      ? allUnits.filter((u) => u.company_id.toString() === selectedCompanyId)
+      : allUnits;
+
+    return pool.map((u) => {
+      const compName = companyNameMap[u.company_id] || "";
+      return {
+        id: u.id.toString(),
+        label: `Unit ${u.unit_number}`,
+        subLabel: u.building_name || undefined,
+        badge: !selectedCompanyId && compName ? compName : undefined,
+        searchText: `${u.unit_number} Unit ${u.unit_number} ${u.building_name || ""} ${compName}`,
+        isSelected: selectedUnitIds.includes(u.id),
+      };
+    });
+  }, [allUnits, selectedCompanyId, companyNameMap, selectedUnitIds]);
+
+  const unitComboboxDisplay = useMemo(() => {
+    if (selectedUnitIds.length === 0) return "";
+    const focusUnit = allUnits.find((u) => u.id === activeUnitTab) ?? allUnits.find((u) => u.id === selectedUnitIds[0]);
+    const label = formatUnitLabel(focusUnit, activeUnitTab || selectedUnitIds[0]);
+    return selectedUnitIds.length > 1 ? `${label} (+${selectedUnitIds.length - 1} more)` : label;
+  }, [selectedUnitIds, activeUnitTab, allUnits]);
+
+  const hasUnitItems = useMemo(
+    () => selectedUnitIds.some((uid) => (itemsByUnit[uid] || []).length > 0),
+    [selectedUnitIds, itemsByUnit]
+  );
+
+  // ── Client / Company / Unit Handlers ───────────────────────────────────────
+  const handleClientTypeChange = (nextType: "registered" | "walk_in") => {
+    if (nextType === clientType) return;
+    setClientType(nextType);
+    setSelectedCompanyId("");
+    setSelectedUnitIds([]);
+    setItemsByUnit({ 0: [] });
+    setActiveUnitTab(0);
+  };
+
+  const handleCompanySelect = (companyId: string) => {
+    if (companyId === selectedCompanyId) return;
+    if (selectedCompanyId && hasUnitItems) {
+      const msg = companyId
+        ? "Changing the company will clear your current selected units and items. Continue?"
+        : "Clearing the company will clear your current selected units and items. Continue?";
+      if (!window.confirm(msg)) return;
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedCompanyId, clientType]);
+    setSelectedCompanyId(companyId);
+    setSelectedUnitIds([]);
+    setItemsByUnit({ 0: [] });
+    setActiveUnitTab(0);
+  };
+
+  const handleUnitComboboxSelect = (unitIdStr: string) => {
+    const unit = allUnits.find((u) => u.id.toString() === unitIdStr);
+    if (!unit) return;
+
+    const unitCompanyIdStr = unit.company_id.toString();
+
+    if (!selectedCompanyId) {
+      // No company chosen yet: auto-fill company and select this unit immediately
+      setSelectedCompanyId(unitCompanyIdStr);
+      setSelectedUnitIds([unit.id]);
+      setItemsByUnit({ [unit.id]: [] });
+      setActiveUnitTab(unit.id);
+      return;
+    }
+
+    if (selectedCompanyId !== unitCompanyIdStr) {
+      if (hasUnitItems && !window.confirm("This unit belongs to a different company. Switch company and clear current items?")) {
+        return;
+      }
+      setSelectedCompanyId(unitCompanyIdStr);
+      setSelectedUnitIds([unit.id]);
+      setItemsByUnit({ [unit.id]: [] });
+      setActiveUnitTab(unit.id);
+      return;
+    }
+
+    // Same company already selected: add unit if new, or focus its tab if already added
+    if (selectedUnitIds.includes(unit.id)) {
+      setActiveUnitTab(unit.id);
+    } else {
+      setSelectedUnitIds((prev) => [...prev, unit.id]);
+      setItemsByUnit((prev) => ({ ...prev, [unit.id]: prev[unit.id] ?? [] }));
+      setActiveUnitTab(unit.id);
+    }
+  };
+
+  const handleUnitComboboxClear = () => {
+    if (selectedUnitIds.length === 0) return;
+    if (hasUnitItems && !window.confirm("Clear all selected units and their items?")) {
+      return;
+    }
+    setSelectedUnitIds([]);
+    setItemsByUnit({ 0: [] });
+    setActiveUnitTab(0);
+  };
 
   // ── Toggle unit selection ──────────────────────────────────────────────────
   const toggleUnit = (unitId: number) => {
@@ -379,7 +794,7 @@ export default function InstantPOS({
         return next;
       } else {
         const next = [...prev, unitId];
-        setItemsByUnit((ib) => ({ ...ib, [unitId]: [] }));
+        setItemsByUnit((ib) => ({ ...ib, [unitId]: ib[unitId] ?? [] }));
         setActiveUnitTab(unitId);
         return next;
       }
@@ -472,11 +887,11 @@ export default function InstantPOS({
       const itemsPayload = clientType === "registered" && selectedUnitIds.length > 0
         ? selectedUnitIds.flatMap((uid) =>
             (itemsByUnit[uid] || []).map((item) => {
-              const unit = units.find((u) => u.id === uid);
+              const unit = allUnits.find((u) => u.id === uid);
               return {
                 ...item,
                 unit_id: uid,
-                unit_label: unit ? `Unit ${unit.unit_number}${unit.building_name ? ` – ${unit.building_name}` : ""}` : `Unit ${uid}`,
+                unit_label: formatUnitLabel(unit, uid),
               };
             })
           )
@@ -540,9 +955,9 @@ export default function InstantPOS({
         // Pass grouped unit items for PDF rendering
         unitGroups: clientType === "registered" && selectedUnitIds.length > 0
           ? selectedUnitIds.map((uid) => {
-              const unit = units.find((u) => u.id === uid)!;
+              const unit = allUnits.find((u) => u.id === uid);
               return {
-                unitLabel: `Unit ${unit.unit_number}${unit.building_name ? ` – ${unit.building_name}` : ""}`,
+                unitLabel: formatUnitLabel(unit, uid),
                 items: itemsByUnit[uid] || [],
               };
             })
@@ -765,90 +1180,129 @@ export default function InstantPOS({
 
             {/* ── Invoice header card ── */}
             <div className="bg-white dark:bg-[#0c1427] rounded-2xl p-5 border border-gray-200 dark:border-slate-800 shadow-sm">
-              <div className="flex flex-col lg:flex-row gap-6">
+              {/* Row 1: Invoice Number + Date + Customer Type Toggle */}
+              <div className="flex flex-wrap items-end justify-between gap-4 pb-5 border-b border-gray-100 dark:border-slate-800/80">
+                <div className="flex flex-wrap items-end gap-5">
+                  {/* Invoice number */}
+                  <div className="shrink-0">
+                    <p className="text-[10px] font-black text-gray-400 dark:text-slate-400 uppercase tracking-widest mb-2">Invoice Number</p>
+                    <div className="flex items-center gap-2">
+                      <span className="text-lg font-black text-indigo-700 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/40 px-4 py-2 rounded-xl border border-indigo-100 dark:border-indigo-900/50 tracking-wider">{invoiceNo}</span>
+                      <button onClick={generateInvoiceNo} className="p-2 text-gray-400 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 bg-gray-50 dark:bg-[#090d1a] hover:bg-indigo-50 dark:hover:bg-indigo-950/50 rounded-xl border border-gray-100 dark:border-slate-800 transition-colors" title="Refresh">
+                        <RefreshCw size={16} />
+                      </button>
+                    </div>
+                  </div>
 
-                {/* Invoice number */}
-                <div className="shrink-0">
-                  <p className="text-[10px] font-black text-gray-400 dark:text-slate-400 uppercase tracking-widest mb-2">Invoice Number</p>
-                  <div className="flex items-center gap-2">
-                    <span className="text-lg font-black text-indigo-700 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/40 px-4 py-2 rounded-xl border border-indigo-100 dark:border-indigo-900/50 tracking-wider">{invoiceNo}</span>
-                    <button onClick={generateInvoiceNo} className="p-2 text-gray-400 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 bg-gray-50 dark:bg-[#090d1a] hover:bg-indigo-50 dark:hover:bg-indigo-950/50 rounded-xl border border-gray-100 dark:border-slate-800 transition-colors" title="Refresh">
-                      <RefreshCw size={16} />
-                    </button>
+                  {/* Invoice date */}
+                  <div className="shrink-0">
+                    <p className="text-[10px] font-black text-gray-400 dark:text-slate-400 uppercase tracking-widest mb-2 flex items-center justify-between">
+                      <span>Invoice Date</span>
+                      <span className="text-[9px] text-indigo-600 dark:text-indigo-400 font-bold lowercase ml-1">(official)</span>
+                    </p>
+                    <input
+                      type="date"
+                      value={invoiceDate}
+                      onChange={(e) => setInvoiceDate(e.target.value)}
+                      className="p-2.5 bg-indigo-50/50 dark:bg-[#070b14] border border-indigo-200 dark:border-slate-700 rounded-xl text-xs font-black text-gray-900 dark:text-white outline-none focus:border-indigo-400 shadow-sm"
+                    />
                   </div>
                 </div>
 
-                {/* Invoice date */}
-                <div className="shrink-0">
-                  <p className="text-[10px] font-black text-gray-400 dark:text-slate-400 uppercase tracking-widest mb-2 flex items-center justify-between">
-                    <span>Invoice Date</span>
-                    <span className="text-[9px] text-indigo-600 dark:text-indigo-400 font-bold lowercase ml-1">(official)</span>
-                  </p>
-                  <input
-                    type="date"
-                    value={invoiceDate}
-                    onChange={(e) => setInvoiceDate(e.target.value)}
-                    className="p-2.5 bg-indigo-50/50 dark:bg-[#070b14] border border-indigo-200 dark:border-slate-700 rounded-xl text-xs font-black text-gray-900 dark:text-white outline-none focus:border-indigo-400 shadow-sm"
-                  />
-                </div>
-
-                {/* Client type + selection */}
-                <div className="flex-1 min-w-0">
-                  <p className="text-[10px] font-black text-gray-400 dark:text-slate-400 uppercase tracking-widest mb-2">Customer</p>
-                  <div className="flex bg-gray-50 dark:bg-[#090d1a] p-1 rounded-xl border border-gray-200 dark:border-slate-800 mb-3 max-w-xs">
-                    <button type="button" onClick={() => { setClientType("walk_in"); setSelectedCompanyId(""); }} className={`flex-1 py-1.5 text-xs font-black rounded-lg transition-all ${clientType === "walk_in" ? "bg-white dark:bg-[#0c1427] text-indigo-600 dark:text-indigo-400 shadow-sm" : "text-gray-500 dark:text-slate-400 hover:text-gray-700 dark:hover:text-slate-200"}`}>Walk-in / Cash</button>
-                    <button type="button" onClick={() => setClientType("registered")} className={`flex-1 py-1.5 text-xs font-black rounded-lg transition-all ${clientType === "registered" ? "bg-white dark:bg-[#0c1427] text-indigo-600 dark:text-indigo-400 shadow-sm" : "text-gray-500 dark:text-slate-400 hover:text-gray-700 dark:hover:text-slate-200"}`}>Registered Client</button>
+                {/* Customer Type Switch */}
+                <div className="w-full sm:w-auto">
+                  <p className="text-[10px] font-black text-gray-400 dark:text-slate-400 uppercase tracking-widest mb-2">Customer Type</p>
+                  <div className="flex bg-gray-50 dark:bg-[#090d1a] p-1 rounded-xl border border-gray-200 dark:border-slate-800">
+                    <button type="button" onClick={() => handleClientTypeChange("walk_in")} className={`flex-1 sm:flex-initial whitespace-nowrap py-2 px-4 text-xs font-black rounded-lg transition-all cursor-pointer ${clientType === "walk_in" ? "bg-white dark:bg-[#0c1427] text-indigo-600 dark:text-indigo-400 shadow-sm" : "text-gray-500 dark:text-slate-400 hover:text-gray-700 dark:hover:text-slate-200"}`}>Walk-in / Cash</button>
+                    <button type="button" onClick={() => handleClientTypeChange("registered")} className={`flex-1 sm:flex-initial whitespace-nowrap py-2 px-4 text-xs font-black rounded-lg transition-all cursor-pointer ${clientType === "registered" ? "bg-white dark:bg-[#0c1427] text-indigo-600 dark:text-indigo-400 shadow-sm" : "text-gray-500 dark:text-slate-400 hover:text-gray-700 dark:hover:text-slate-200"}`}>Registered Client</button>
                   </div>
+                </div>
+              </div>
 
-                  {clientType === "walk_in" ? (
-                    <div className="relative max-w-sm">
+              {/* Row 2: Full-width Customer & Unit Selection */}
+              <div className="pt-5">
+                {clientType === "walk_in" ? (
+                  <div className="max-w-md">
+                    <p className="text-[10px] font-black text-gray-400 dark:text-slate-400 uppercase tracking-widest mb-1.5">Customer Name</p>
+                    <div className="relative">
                       <UserCircle className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 dark:text-slate-500" size={16} />
                       <input type="text" placeholder="Enter customer name..." value={walkInName} onChange={(e) => setWalkInName(e.target.value)}
                         className="w-full pl-9 pr-4 py-3 bg-white dark:bg-[#070b14] border border-gray-200 dark:border-slate-700 rounded-xl outline-none focus:border-indigo-400 text-sm font-black text-gray-900 dark:text-white shadow-sm placeholder:text-gray-400 dark:placeholder:text-slate-500" />
                     </div>
-                  ) : (
-                    <div className="flex flex-col gap-4 w-full">
-                      {/* Company selector */}
-                      <div className="relative w-full max-w-sm">
-                        <Building2 className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 dark:text-slate-500" size={16} />
-                        <select value={selectedCompanyId} onChange={(e) => setSelectedCompanyId(e.target.value)}
-                          className="w-full pl-9 pr-4 py-3 bg-white dark:bg-[#070b14] border border-gray-200 dark:border-slate-700 rounded-xl outline-none focus:border-indigo-400 text-sm font-black text-gray-900 dark:text-white appearance-none cursor-pointer shadow-sm">
-                          <option value="">Select Company...</option>
-                          {companies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-                        </select>
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-4 w-full">
+                    {/* 50% / 50% Company & Unit Searchable Comboboxes across full card width */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 w-full">
+                      <div>
+                        <p className="text-[10px] font-black text-gray-400 dark:text-slate-400 uppercase tracking-widest mb-1.5">Company</p>
+                        <SearchableCombobox
+                          options={companyOptions}
+                          value={selectedCompanyId}
+                          onSelect={handleCompanySelect}
+                          onClear={() => handleCompanySelect("")}
+                          placeholder="Search company..."
+                          icon={<Building2 size={16} />}
+                          emptyMessage="No matching companies found"
+                          dropdownMinWidth={420}
+                          preferredAlign="left"
+                        />
                       </div>
 
-                      {/* Unit chips — shown after company selected */}
-                      {selectedCompanyId && units.length > 0 && (
-                        <div className="w-full">
-                          <p className="text-[10px] font-black text-gray-400 dark:text-slate-400 uppercase tracking-widest mb-2">Select Units</p>
-                          <div className="flex flex-wrap gap-2">
-                            {units.map((unit) => {
-                              const selected = selectedUnitIds.includes(unit.id);
-                              return (
-                                <button
-                                  key={unit.id}
-                                  type="button"
-                                  onClick={() => toggleUnit(unit.id)}
-                                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black border transition-all ${selected ? "bg-indigo-600 text-white border-indigo-600 shadow-md" : "bg-gray-50 dark:bg-[#090d1a] text-gray-700 dark:text-slate-300 border-gray-200 dark:border-slate-800 hover:border-indigo-300 dark:hover:border-indigo-600"}`}
-                                >
-                                  <Home size={11} />
-                                  Unit {unit.unit_number}
-                                  {unit.building_name && <span className="opacity-70">· {unit.building_name}</span>}
-                                  {selected && <X size={11} />}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      )}
-
-                      {selectedCompanyId && units.length === 0 && (
-                        <p className="text-xs font-bold text-gray-400 dark:text-slate-500 self-center">No units found for this company.</p>
-                      )}
+                      <div>
+                        <p className="text-[10px] font-black text-gray-400 dark:text-slate-400 uppercase tracking-widest mb-1.5 flex items-center justify-between">
+                          <span>Unit</span>
+                          {!selectedCompanyId && (
+                            <span className="text-[9px] font-bold text-indigo-500 dark:text-indigo-400 normal-case">
+                              Auto-fills company
+                            </span>
+                          )}
+                        </p>
+                        <SearchableCombobox
+                          options={unitOptions}
+                          value={activeUnitTab ? activeUnitTab.toString() : (selectedUnitIds[0]?.toString() ?? "")}
+                          displayValueOverride={unitComboboxDisplay}
+                          onSelect={handleUnitComboboxSelect}
+                          onClear={selectedUnitIds.length > 0 ? handleUnitComboboxClear : undefined}
+                          placeholder={selectedCompanyId ? "Search or add unit..." : "Search any unit..."}
+                          icon={<Home size={16} />}
+                          emptyMessage={selectedCompanyId ? "No units found for this company" : "No matching units found"}
+                          dropdownMinWidth={480}
+                          preferredAlign="right"
+                        />
+                      </div>
                     </div>
-                  )}
-                </div>
+
+                    {/* Full-width unit chips — quick multi-unit toggle shown after company selected */}
+                    {selectedCompanyId && units.length > 0 && (
+                      <div className="w-full pt-1">
+                        <p className="text-[10px] font-black text-gray-400 dark:text-slate-400 uppercase tracking-widest mb-2">Select Units ({units.length})</p>
+                        <div className="flex flex-wrap gap-2">
+                          {units.map((unit) => {
+                            const selected = selectedUnitIds.includes(unit.id);
+                            return (
+                              <button
+                                key={unit.id}
+                                type="button"
+                                onClick={() => toggleUnit(unit.id)}
+                                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black border transition-all cursor-pointer ${selected ? "bg-indigo-600 text-white border-indigo-600 shadow-md" : "bg-gray-50 dark:bg-[#090d1a] text-gray-700 dark:text-slate-300 border-gray-200 dark:border-slate-800 hover:border-indigo-300 dark:hover:border-indigo-600"}`}
+                              >
+                                <Home size={11} />
+                                Unit {unit.unit_number}
+                                {unit.building_name && <span className="opacity-70">· {unit.building_name}</span>}
+                                {selected && <X size={11} />}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {selectedCompanyId && units.length === 0 && (
+                      <p className="text-xs font-bold text-gray-400 dark:text-slate-500">No units found for this company.</p>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -859,7 +1313,7 @@ export default function InstantPOS({
               {hasUnitMode && (
                 <div className="flex gap-1 p-3 bg-gray-50 dark:bg-[#090d1a] border-b border-gray-100 dark:border-slate-800 overflow-x-auto">
                   {selectedUnitIds.map((uid) => {
-                    const unit = units.find((u) => u.id === uid)!;
+                    const unit = allUnits.find((u) => u.id === uid);
                     const unitItemCount = (itemsByUnit[uid] || []).length;
                     return (
                       <button
@@ -867,7 +1321,7 @@ export default function InstantPOS({
                         onClick={() => setActiveUnitTab(uid)}
                         className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-black whitespace-nowrap transition-all border ${activeUnitTab === uid ? "bg-indigo-600 text-white border-indigo-600 shadow" : "bg-white dark:bg-[#0c1427] text-gray-600 dark:text-slate-300 border-gray-200 dark:border-slate-800 hover:border-indigo-300 dark:hover:border-indigo-600"}`}
                       >
-                        <Home size={12} /> Unit {unit.unit_number}
+                        <Home size={12} /> Unit {unit?.unit_number ?? uid}
                         {unitItemCount > 0 && (
                           <span className={`ml-1 px-1.5 py-0.5 rounded-md text-[10px] font-black ${activeUnitTab === uid ? "bg-white/20 text-white" : "bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300"}`}>
                             {unitItemCount}
@@ -884,24 +1338,36 @@ export default function InstantPOS({
                 <h3 className="text-base font-black text-gray-900 dark:text-white flex items-center gap-2">
                   <ShoppingCart size={18} className="text-indigo-600 dark:text-indigo-400" />
                   {hasUnitMode
-                    ? `Items for Unit ${units.find((u) => u.id === activeUnitTab)?.unit_number ?? "—"}`
+                    ? `Items for Unit ${allUnits.find((u) => u.id === activeUnitTab)?.unit_number ?? "—"}`
                     : "Items & Services"}
                 </h3>
                 <div className="flex gap-2">
-                  <button onClick={() => handleAddItem("inventory")} className="px-3 py-2 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 rounded-xl text-xs font-black transition-colors flex items-center gap-1.5 border border-indigo-200 dark:border-indigo-800/60">
+                  <button
+                    onClick={() => handleAddItem("inventory")}
+                    disabled={clientType === "registered" && selectedUnitIds.length === 0}
+                    className="px-3 py-2 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 rounded-xl text-xs font-black transition-colors flex items-center gap-1.5 border border-indigo-200 dark:border-indigo-800/60 disabled:opacity-40 disabled:pointer-events-none"
+                  >
                     <Layers size={14} /> Stock Item
                   </button>
-                  <button onClick={() => handleAddItem("custom")} className="px-3 py-2 bg-gray-900 dark:bg-slate-800 text-white hover:bg-black dark:hover:bg-slate-700 rounded-xl text-xs font-black transition-colors flex items-center gap-1.5">
+                  <button
+                    onClick={() => handleAddItem("custom")}
+                    disabled={clientType === "registered" && selectedUnitIds.length === 0}
+                    className="px-3 py-2 bg-gray-900 dark:bg-slate-800 text-white hover:bg-black dark:hover:bg-slate-700 rounded-xl text-xs font-black transition-colors flex items-center gap-1.5 disabled:opacity-40 disabled:pointer-events-none"
+                  >
                     <Plus size={14} /> Custom Service
                   </button>
                 </div>
               </div>
 
               {/* Disabled state when registered but no unit selected */}
-              {clientType === "registered" && selectedCompanyId && selectedUnitIds.length === 0 ? (
+              {clientType === "registered" && selectedUnitIds.length === 0 ? (
                 <div className="text-center py-12 px-6">
                   <Home size={40} className="mx-auto text-gray-300 dark:text-slate-600 mb-3" />
-                  <p className="text-sm font-bold text-gray-500 dark:text-slate-400">Select at least one unit above to start adding items.</p>
+                  <p className="text-sm font-bold text-gray-500 dark:text-slate-400">
+                    {selectedCompanyId
+                      ? "Select at least one unit above to start adding items."
+                      : "Select a company or search for a unit above to start adding items."}
+                  </p>
                 </div>
               ) : (
                 <div className="p-5 space-y-3">
@@ -971,12 +1437,12 @@ export default function InstantPOS({
               {hasUnitMode && selectedUnitIds.some((uid) => (itemsByUnit[uid] || []).length > 0) && (
                 <div className="px-5 pb-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
                   {selectedUnitIds.map((uid) => {
-                    const unit = units.find((u) => u.id === uid)!;
+                    const unit = allUnits.find((u) => u.id === uid);
                     const unitTotal = (itemsByUnit[uid] || []).reduce((s, i) => s + i.total_price, 0);
                     if (unitTotal === 0) return null;
                     return (
                       <div key={uid} className="bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-100 dark:border-indigo-900/40 rounded-xl px-3 py-2 flex justify-between items-center">
-                        <span className="text-xs font-black text-indigo-700 dark:text-indigo-300">Unit {unit.unit_number}</span>
+                        <span className="text-xs font-black text-indigo-700 dark:text-indigo-300">Unit {unit?.unit_number ?? uid}</span>
                         <span className="text-sm font-black text-indigo-900 dark:text-indigo-200">AED {unitTotal.toFixed(2)}</span>
                       </div>
                     );
